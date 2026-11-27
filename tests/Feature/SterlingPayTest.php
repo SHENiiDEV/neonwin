@@ -174,9 +174,36 @@ class SterlingPayTest extends TestCase
         $this->actingAs($user)->postJson('/deposit', ['package' => 'eur_25'])->assertCreated();
         $deposit = Deposit::firstOrFail();
 
-        $this->get('/payment/return?ref='.$deposit->reference.'&status=processed')->assertRedirect('/?cashier=1&payment='.$deposit->reference);
+        $this->get('/payment/return?ref='.$deposit->reference.'&status=processed')
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page->component('PaymentReturn')
+                ->where('order.reference', $deposit->reference)
+                ->where('order.status', 'pending')
+                ->where('order.amountCents', 2500));
         $this->getJson('/api/payments/orders/'.$deposit->reference.'/status')->assertOk()->assertJsonPath('status', 'pending');
         $this->assertSame(0, $user->fresh()->eur_balance_cents);
+    }
+
+    public function test_failed_return_shows_the_order_without_crediting_or_exposing_it_to_another_player(): void
+    {
+        $this->fakeInvoice(status: 'process_failed');
+        $user = User::factory()->create();
+        $this->actingAs($user)->postJson('/deposit', ['package' => 'eur_25'])->assertCreated();
+        $deposit = Deposit::firstOrFail();
+
+        $this->get('/payment/return?ref='.$deposit->reference)
+            ->assertOk()
+            ->assertInertia(fn ($page) => $page->component('PaymentReturn')
+                ->where('order.reference', $deposit->reference)
+                ->where('order.status', 'failed')
+                ->where('order.package', 'eur_25')
+                ->where('order.amountCents', 2500));
+        $this->assertSame(0, $user->fresh()->eur_balance_cents);
+        $this->assertDatabaseCount('wallet_entries', 0);
+
+        $this->actingAs(User::factory()->create())
+            ->get('/payment/return?ref='.$deposit->reference)
+            ->assertNotFound();
     }
 
     public function test_refund_after_confirmation_creates_an_operational_alert(): void

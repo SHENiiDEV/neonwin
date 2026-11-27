@@ -6,11 +6,12 @@ use App\Models\Deposit;
 use App\Models\OperationalAlert;
 use App\Services\SterlingPayService;
 use Illuminate\Http\JsonResponse;
-use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
+use Inertia\Inertia;
+use Inertia\Response;
 use Throwable;
 
 class DepositController extends Controller
@@ -46,12 +47,33 @@ class DepositController extends Controller
         return response()->json(['status' => 'pending', 'reference' => $deposit->reference, 'hppUrl' => $invoice['hpp_url']], 201);
     }
 
-    public function paymentReturn(Request $request): RedirectResponse
+    public function paymentReturn(Request $request, SterlingPayService $sterlingPay): Response
     {
         $data = $request->validate(['ref' => ['required', 'uuid']]);
-        Deposit::where('reference', $data['ref'])->where('user_id', $request->user()->id)->firstOrFail();
+        $deposit = Deposit::where('reference', $data['ref'])
+            ->where('user_id', $request->user()->id)
+            ->where('payment_provider', 'sterlingpay')
+            ->firstOrFail();
 
-        return redirect()->route('home', ['cashier' => 1, 'payment' => $data['ref']]);
+        if ($deposit->status === 'pending' && $deposit->payment_invoice_id !== null) {
+            try {
+                $deposit = $sterlingPay->refresh($deposit);
+            } catch (Throwable $exception) {
+                Log::warning('Sterling Pay return status could not be confirmed.', ['deposit_id' => $deposit->id, 'exception' => $exception->getMessage()]);
+            }
+        }
+
+        return Inertia::render('PaymentReturn', [
+            'order' => [
+                'reference' => $deposit->reference,
+                'package' => $deposit->package,
+                'amountCents' => $deposit->amount_cents,
+                'currency' => $deposit->currency,
+                'status' => $deposit->status,
+                'testMode' => $deposit->payment_test_mode,
+                'createdAt' => $deposit->created_at?->toIso8601String(),
+            ],
+        ]);
     }
 
     public function status(Request $request, string $reference, SterlingPayService $sterlingPay): JsonResponse
