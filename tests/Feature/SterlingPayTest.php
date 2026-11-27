@@ -42,8 +42,8 @@ class SterlingPayTest extends TestCase
                 $reference = json_decode($request->body(), true)['data']['attributes']['reference_id'];
 
                 return Http::response(['data' => ['type' => 'payment-invoices', 'id' => 'cpi_test123', 'attributes' => [
-                    'reference_id' => $reference, 'status' => 'pending', 'amount' => 25, 'currency' => 'EUR',
-                    'hpp_url' => 'https://pay.sterling-pay.com/process/cpi_test123',
+                    'reference_id' => $reference, 'status' => 'process_pending', 'amount' => 25, 'currency' => 'EUR',
+                    'processed_amount' => null, 'hpp_url' => 'https://api.sterling-pay.com/redirect/hpp/?cpi=cpi_test123',
                 ]]], 201);
             }
 
@@ -71,7 +71,7 @@ class SterlingPayTest extends TestCase
         $user = User::factory()->create(['user_code' => 'NW-PLAYER123']);
         $response = $this->actingAs($user)->postJson('/deposit', ['package' => 'eur_25']);
 
-        $response->assertCreated()->assertJsonPath('hppUrl', 'https://pay.sterling-pay.com/process/cpi_test123');
+        $response->assertCreated()->assertJsonPath('hppUrl', 'https://api.sterling-pay.com/redirect/hpp/?cpi=cpi_test123');
         $deposit = Deposit::firstOrFail();
         $this->assertSame('pending', $deposit->status);
         $this->assertSame('cpi_test123', $deposit->payment_invoice_id);
@@ -136,6 +136,23 @@ class SterlingPayTest extends TestCase
         $this->assertDatabaseCount('wallet_entries', 0);
     }
 
+    public function test_hosted_payment_url_must_reference_the_created_invoice(): void
+    {
+        Http::fake(function (OutboundRequest $request) {
+            $reference = json_decode($request->body(), true)['data']['attributes']['reference_id'];
+
+            return Http::response(['data' => ['type' => 'payment-invoices', 'id' => 'cpi_test123', 'attributes' => [
+                'reference_id' => $reference, 'amount' => 25, 'currency' => 'EUR',
+                'hpp_url' => 'https://api.sterling-pay.com/redirect/hpp/?cpi=cpi_other',
+            ]]], 201);
+        });
+
+        $this->actingAs(User::factory()->create())->postJson('/deposit', ['package' => 'eur_25'])
+            ->assertStatus(502)
+            ->assertJsonMissingPath('hppUrl');
+        $this->assertDatabaseCount('wallet_entries', 0);
+    }
+
     public function test_test_mode_checkout_never_credits_real_eur(): void
     {
         config(['sterlingpay.test_mode' => true]);
@@ -152,7 +169,7 @@ class SterlingPayTest extends TestCase
 
     public function test_return_parameters_never_credit_and_pending_status_is_checked_server_side(): void
     {
-        $this->fakeInvoice(status: 'processing');
+        $this->fakeInvoice(status: 'process_pending');
         $user = User::factory()->create();
         $this->actingAs($user)->postJson('/deposit', ['package' => 'eur_25'])->assertCreated();
         $deposit = Deposit::firstOrFail();

@@ -73,7 +73,7 @@ class SterlingPayService
             || ($attributes['reference_id'] ?? null) !== $deposit->reference
             || (isset($attributes['currency']) && $attributes['currency'] !== 'EUR')
             || (isset($attributes['amount']) && EuroMoney::cents($attributes['amount']) !== $deposit->amount_cents)
-            || ! $this->validHppUrl($hppUrl)) {
+            || ! $this->validHppUrl($hppUrl, $invoiceId)) {
             throw new RuntimeException('Sterling Pay returned an invalid invoice.');
         }
 
@@ -152,8 +152,20 @@ class SterlingPayService
             ->withoutRedirecting();
     }
 
-    private function validHppUrl(mixed $url): bool
+    private function validHppUrl(mixed $url, string $invoiceId): bool
     {
-        return FlexrixService::httpsUrl($url) && parse_url($url, PHP_URL_HOST) === config('sterlingpay.hpp_host');
+        if (! FlexrixService::httpsUrl($url) || ! in_array(parse_url($url, PHP_URL_PORT), [null, 443], true) || parse_url($url, PHP_URL_FRAGMENT) !== null) {
+            return false;
+        }
+
+        $host = parse_url($url, PHP_URL_HOST);
+        $path = parse_url($url, PHP_URL_PATH);
+        $query = parse_url($url, PHP_URL_QUERY);
+
+        if ($host === parse_url((string) config('sterlingpay.api_url'), PHP_URL_HOST) && $path === '/redirect/hpp/') {
+            return $query === 'cpi='.$invoiceId;
+        }
+
+        return $host === config('sterlingpay.hpp_host') && $path === '/process/'.$invoiceId && $query === null;
     }
 }
